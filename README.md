@@ -1,12 +1,15 @@
 # Crossdeck — Android SDK
 
-The Android SDK for [Crossdeck](https://cross-deck.com/) (Kotlin, Java-friendly) — verified
-subscriptions, entitlements, errors and product telemetry, joined by identity onto one
-customer timeline alongside your web and iOS users.
-
-[Developer documentation](https://cross-deck.com/docs/)
-
 [![Maven Central](https://img.shields.io/maven-central/v/com.cross-deck/crossdeck)](https://central.sonatype.com/artifact/com.cross-deck/crossdeck)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
+![minSdk 21](https://img.shields.io/badge/minSdk-21-3DDC84)
+
+The Android SDK for [Crossdeck](https://cross-deck.com/). Error reporting, product
+analytics and Google Play payments in one Kotlin library, joined by identity onto
+one customer timeline alongside your web and iOS users.
+
+**[Android developer guide →](https://cross-deck.com/docs/android-sdk/)** ·
+[All docs](https://cross-deck.com/docs/) · [Changelog](./CHANGELOG.md)
 
 ```kotlin
 dependencies {
@@ -16,25 +19,22 @@ dependencies {
 }
 ```
 
-> **Status: v2.0 — full bank-grade parity.** Modeled line-for-line
-> on the Web, Node, React Native, and Swift SDKs: **auto-tracking**
-> (sessions, screen views, tap autocapture), **performance vitals**
-> (cold launch, ANR detection, frame jank), **ProcessLifecycleOwner**
-> foreground/background, **network-edge flush**, **crash-on-relaunch**
-> persistence, Google Play Billing helpers, deep-link + push
-> attribution helpers, and Mixpanel-style `group()` API. Same
-> cross-platform event vocabulary (`session.started`, `page.viewed`,
-> `element.clicked`) as Swift + Web SDKs — one dashboard query returns
-> all platforms. Two runtime dependencies
-> (`kotlinx-coroutines-android`, `androidx.lifecycle:lifecycle-process`).
+> **v2.0** — the first Maven Central release. Auto-tracking (sessions,
+> screen views, tap autocapture), performance vitals (cold launch, ANR,
+> frame jank), crash capture that chains into Crashlytics or Sentry,
+> crash-on-relaunch persistence, network-edge flush, Google Play Billing
+> purchases verified server-side, deep-link and push attribution, and a
+> `group()` API. The event vocabulary (`session.started`, `page.viewed`,
+> `element.clicked`) matches the Swift, Web and React Native SDKs, so one
+> dashboard query covers every platform.
 
 ## Three pillars
 
 | Pillar | What it does | Why it matters |
 | ------ | ------------ | -------------- |
-| **Events** | Durable, deduplicated, batched event ingest. Survives crashes, offline, and process-kill. | Your funnels, cohorts, and revenue analytics rest on this never losing or double-counting an event. |
-| **Errors** | Uncaught `Throwable` capture (chains into Crashlytics / Sentry), manual `captureError(...)`, stack normalisation, breadcrumbs, `beforeSend` hook. | When something breaks in prod, you get the actual stack + the user's last 50 actions, not "NullPointerException". |
-| **Entitlements** | Synchronous read of "is this customer entitled to feature X?" with on-device cache and async refresh. | Paywall gates without a network round-trip. |
+| **Errors** | Uncaught `Throwable` capture (chains into Crashlytics / Sentry), manual `captureError(...)`, stack normalisation, breadcrumbs, `beforeSend` hook. | When something breaks in prod, you get the actual stack and the user's last 50 actions, and you see which paying customer it hit. |
+| **Analytics** | Durable, deduplicated, batched event ingest with auto-tracking. Survives crashes, offline and process death. | Funnels, cohorts and revenue analytics rest on never losing or double-counting an event. |
+| **Payments** | Google Play Billing purchases verified with the Play Developer API; entitlements cached on device with a synchronous read. | Paywall gates without a network round-trip, backed by a server-verified receipt. |
 
 ## Install
 
@@ -96,6 +96,7 @@ class MyApplication : Application() {
                 appId = "app_android_acme01",
                 publicKey = "cd_pub_live_...",
                 environment = Environment.PRODUCTION,
+                captureUncaughtExceptions = true,   // crash reporting (off by default)
             ),
         )
     }
@@ -105,7 +106,7 @@ class MyApplication : Application() {
 cd.track("paywall_seen", mapOf("variant" to "annual"))
 
 // Identify a customer
-cd.identify(userId = "user_847", email = "wes@example.com", traits = mapOf("plan" to "pro"))
+cd.identify(userId = "user_847", email = "jane@example.com", traits = mapOf("plan" to "pro"))
 
 // Synchronous paywall gate (safe from any thread, never blocks on network)
 if (cd.isEntitled("pro_features")) {
@@ -123,6 +124,61 @@ try {
 
 // Drain before app shutdown (suspend — call from a coroutine)
 runBlocking { cd.flush() }
+```
+
+## Google Play Billing
+
+Crossdeck verifies every Google Play purchase on the server and turns it
+into entitlements on the customer's record. The SDK does not depend on the
+Play Billing Library: your app keeps its own `BillingClient` and hands each
+result to Crossdeck.
+
+**1. Connect Google Play in the dashboard.** Upload a Play Console service
+account and point Real-Time Developer Notifications at your Crossdeck topic.
+Step by step: [Connect Google Play](https://cross-deck.com/docs/connect-google/).
+
+**2. Forward purchase updates.**
+
+```kotlin
+import com.android.billingclient.api.BillingClient
+import com.android.billingclient.api.Purchase
+import com.android.billingclient.api.PurchasesUpdatedListener
+import com.crossdeck.BillingPurchase
+import com.crossdeck.handleBillingResult
+
+private fun Purchase.toCrossdeck() = BillingPurchase(
+    productId = products.first(),
+    orderId = orderId,
+    purchaseToken = purchaseToken,
+    purchaseTimeMillis = purchaseTime,
+    signature = signature,
+    isAcknowledged = isAcknowledged,
+)
+
+val listener = PurchasesUpdatedListener { result, purchases ->
+    cd.handleBillingResult(
+        responseCode = result.responseCode,
+        purchases = purchases?.map { it.toCrossdeck() },
+    ) { purchase, outcome ->
+        outcome.onSuccess { /* entitlement is live: cd.isEntitled("pro") */ }
+        outcome.onFailure { err -> Log.w("billing", "sync failed", err) }
+    }
+}
+```
+
+`handleBillingResult` records `purchase.completed` immediately, then calls
+`POST /purchases/sync` with the purchase token. The backend checks the token
+against the Google Play Developer API and returns the customer's updated
+entitlements. Renewals, cancellations, refunds and grace periods after that
+arrive through Real-Time Developer Notifications, with no app code.
+
+**Manual sync** (for example, restoring purchases on a new device):
+
+```kotlin
+import com.crossdeck.AuditRail
+
+val result = cd.syncPurchases(rail = AuditRail.GOOGLE, purchaseToken = purchase.purchaseToken)
+result.entitlements   // List<PublicEntitlement>, already verified
 ```
 
 ## Bank-grade contracts
@@ -258,15 +314,16 @@ CrossdeckContracts.sdkVersion       // "2.0.1"
 CrossdeckContracts.bundledIn        // "com.cross-deck:crossdeck:2.0.1"
 ```
 
-The `Contract` data class + `ContractPillar`/`ContractStatus`/`ContractAppliesTo` enums are public. The binary-stability promise (which fields are guaranteed across patch/minor releases) is documented inline on `Contracts.kt` and in the monorepo's [`contracts/README.md`](https://github.com/VistaApps-za/crossdeck/blob/main/contracts/README.md).
+The `Contract` data class + `ContractPillar`/`ContractStatus`/`ContractAppliesTo` enums are public. The binary-stability promise (which fields are guaranteed across patch/minor releases) is documented inline on [`Contracts.kt`](./crossdeck/src/main/kotlin/com/crossdeck/Contracts.kt) and at [cross-deck.com/docs/contracts](https://cross-deck.com/docs/contracts/).
 
 ### `cd.reportContractFailure(input)` — surface contract test failures
 
-When a contract test asserts and fails — in your CI, a dogfood run, or a customer integration test — fire a typed `crossdeck.contract_failed` event over the **Crossdeck reliability channel**. This is one-way operational telemetry to the Crossdeck operations team (Privacy Policy §6, "Flow B"); it never enters your `track(...)` pipeline, never shows in your dashboard, never bills against your event quota. The wire shape is schema-locked at [`contracts/diagnostics/contract-failed-payload-schema-lock.json`](https://github.com/VistaApps-za/crossdeck/blob/main/contracts/diagnostics/contract-failed-payload-schema-lock.json):
+When a contract test asserts and fails — in your CI, a dogfood run, or a customer integration test — fire a typed `crossdeck.contract_failed` event over the **Crossdeck reliability channel**. This is one-way operational telemetry to the Crossdeck operations team (Privacy Policy §6, "Flow B"); it never enters your `track(...)` pipeline, never shows in your dashboard, never bills against your event quota. The wire shape is schema-locked:
 
 ```kotlin
 import com.crossdeck.ContractFailureInput
 import com.crossdeck.ContractFailureRunContext
+import com.crossdeck.ContractTestRef
 
 cd.reportContractFailure(ContractFailureInput(
     contractId = "per-user-cache-isolation",
@@ -295,24 +352,24 @@ Properties stamped on the wire:
 | `test_file`, `test_name` | set when `testRef` is provided |
 | `device_class` | optional, set by caller (categorical bucket — e.g. `"phone"`, `"tablet"`, `"tv"`, `"emulator"`) |
 
-The wire shape is schema-locked at [`contracts/diagnostics/contract-failed-payload-schema-lock.json`](https://github.com/VistaApps-za/crossdeck/blob/main/contracts/diagnostics/contract-failed-payload-schema-lock.json); per-SDK assertion tests gate it on every release. Free-form `extra` keys are not accepted — adding a field requires an amendment to the schema-lock contract first.
+The wire shape is schema-locked; per-SDK assertion tests gate it on every release. Free-form `extra` keys are not accepted — adding a field requires an amendment to the schema-lock contract first.
 
-`runContext` is one of `CI`, `DOGFOOD`, `CUSTOMER_APP` — the wire vocabulary matches the other SDKs so dashboards collapse cleanly across platforms. For a JUnit `TestWatcher`-driven test reporter that emits one event per failed contract test, see [`contracts/README.md` § Reporting contract failures](https://github.com/VistaApps-za/crossdeck/blob/main/contracts/README.md#reporting-contract-failures-back-to-crossdeck).
+`runContext` is one of `CI`, `DOGFOOD`, `CUSTOMER_APP` — the wire vocabulary matches the other SDKs so dashboards collapse cleanly across platforms. For a JUnit `TestWatcher`-driven reporter that emits one event per failed contract test, see [Contracts](https://cross-deck.com/docs/contracts/).
 
 ## Platforms
 
 - Android 5.0+ (API 21+)
 - Kotlin 1.9+, Java 17 toolchain
-- Purchase rails: Google Play Billing (`rail = GOOGLE`), verified
-  server-side; Apple (`rail = APPLE`) for cross-platform apps
+- Google Play Billing (any Play Billing Library version; the SDK takes plain
+  purchase fields, so there is no version coupling)
 
 ## Dependencies
 
-**One.** The only runtime dep is `kotlinx-coroutines-android` —
-every modern Android library already pulls it in (AndroidX uses
-it). HTTP goes through `java.net.HttpURLConnection` (zero-dep,
-on the platform); JSON through `org.json` (also on the platform).
-No OkHttp / Moshi / kotlinx-serialization — your build never
+Three small, ubiquitous runtime dependencies:
+`kotlinx-coroutines-android` and AndroidX `lifecycle-process` /
+`lifecycle-common` (for foreground/background detection). HTTP goes through
+`java.net.HttpURLConnection` and JSON through `org.json`, both on the
+platform. No OkHttp, Moshi or kotlinx-serialization, so your build never
 inherits a version pin from us.
 
 ## License
