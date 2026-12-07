@@ -81,10 +81,10 @@ public fun Modifier.crossdeckScreen(
 }
 
 /**
- * Wrapper composable that fires `page.viewed` for the duration of
- * its content. Equivalent to applying [Modifier.crossdeckScreen] at
- * the root of [content]; the wrapper form is more readable when
- * a screen has no Modifier chain.
+ * Wrapper composable that fires `page.viewed` once when the screen is
+ * entered (as soon as its lifecycle is RESUMED), and again each time
+ * the host resumes from the background while the screen is showing.
+ * Recompositions of the same screen don't re-fire.
  *
  * Usage:
  *
@@ -104,13 +104,14 @@ public fun CrossdeckScreen(
 ) {
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner, name) {
-        // Fire on first composition; future re-compositions of the
-        // SAME screen (state changes inside the screen) don't re-fire
-        // because DisposableEffect keys on `name`.
-        emitScreenView(crossdeck, name)
-
-        // Re-fire on RESUMED transitions so a Compose host that pauses
-        // on background and resumes still counts the screen visit.
+        // One source of page.viewed: ON_RESUME. addObserver() replays
+        // the lifecycle up to its current state, so on a screen entered
+        // while the host is already RESUMED the observer receives
+        // ON_RESUME immediately — that IS the entry view. (An extra
+        // direct emit here used to double-count every entry.) Later
+        // ON_RESUMEs count returns from the background. Recompositions
+        // of the same screen don't re-fire because the effect keys on
+        // `name`.
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 emitScreenView(crossdeck, name)

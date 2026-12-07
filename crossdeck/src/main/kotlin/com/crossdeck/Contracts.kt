@@ -26,9 +26,12 @@ package com.crossdeck
 import org.json.JSONObject
 
 /**
- * Which bank-grade pillar a contract belongs to. The taxonomy is
- * deliberately small — every contract maps to exactly one. New
- * pillars require a Crossdeck major-version bump.
+ * Which bank-grade pillar a contract belongs to. Every contract maps
+ * to exactly one.
+ *
+ * [UNKNOWN] stands in for a pillar this SDK release doesn't know yet
+ * (a newer registry), so reading contracts never throws. Include an
+ * `else` branch when you `when` over this enum.
  */
 public enum class ContractPillar(public val wire: String) {
     REVENUE("revenue"),
@@ -37,12 +40,14 @@ public enum class ContractPillar(public val wire: String) {
     WEBHOOKS("webhooks"),
     ERRORS("errors"),
     LIFECYCLE("lifecycle"),
-    IDENTITY("identity");
+    IDENTITY("identity"),
+    DIAGNOSTICS("diagnostics"),
+    UNKNOWN("unknown");
 
     public companion object {
+        /** Maps a wire value to its pillar; unrecognised values map to [UNKNOWN]. */
         public fun fromWire(value: String): ContractPillar =
-            entries.firstOrNull { it.wire == value }
-                ?: error("Unknown ContractPillar wire value: $value")
+            entries.firstOrNull { it.wire == value && it != UNKNOWN } ?: UNKNOWN
     }
 }
 
@@ -52,32 +57,39 @@ public enum class ContractPillar(public val wire: String) {
  * - `PROPOSED`: registered for an upcoming release; `testRef`
  *    may point to a not-yet-existing file.
  * - `RETIRED`: kept for history only; filtered out of `all()`.
+ * - `UNKNOWN`: a status this SDK release doesn't know yet; filtered
+ *    out of `all()` like any other non-enforced status.
  */
 public enum class ContractStatus(public val wire: String) {
     ENFORCED("enforced"),
     PROPOSED("proposed"),
-    RETIRED("retired");
+    RETIRED("retired"),
+    UNKNOWN("unknown");
 
     public companion object {
+        /** Maps a wire value to its status; unrecognised values map to [UNKNOWN]. */
         public fun fromWire(value: String): ContractStatus =
-            entries.firstOrNull { it.wire == value }
-                ?: error("Unknown ContractStatus wire value: $value")
+            entries.firstOrNull { it.wire == value && it != UNKNOWN } ?: UNKNOWN
     }
 }
 
-/** Which SDKs (and/or `backend`) a contract is binding on. */
+/**
+ * Which SDKs (and/or `backend`) a contract is binding on. [UNKNOWN]
+ * stands in for a surface this SDK release doesn't know yet.
+ */
 public enum class ContractAppliesTo(public val wire: String) {
     WEB("web"),
     NODE("node"),
     REACT_NATIVE("react-native"),
     SWIFT("swift"),
     ANDROID("android"),
-    BACKEND("backend");
+    BACKEND("backend"),
+    UNKNOWN("unknown");
 
     public companion object {
+        /** Maps a wire value to its surface; unrecognised values map to [UNKNOWN]. */
         public fun fromWire(value: String): ContractAppliesTo =
-            entries.firstOrNull { it.wire == value }
-                ?: error("Unknown ContractAppliesTo wire value: $value")
+            entries.firstOrNull { it.wire == value && it != UNKNOWN } ?: UNKNOWN
     }
 }
 
@@ -163,7 +175,7 @@ public data class ContractFailureInput(
     public val deviceClass: String? = null,
 )
 
-private data class LoadedBundle(
+internal data class LoadedBundle(
     val sdkVersion: String,
     val bundledIn: String,
     val contracts: List<Contract>,
@@ -240,13 +252,29 @@ public object CrossdeckContracts {
                     "Run `node sdks/android/scripts/emit-contracts.mjs` and rebuild.",
             )
         val text = stream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+        return parseBundle(text)
+    }
+
+    /**
+     * Parse a contracts bundle. Tolerant by design: an unknown pillar,
+     * status or appliesTo value maps to `UNKNOWN`, and a malformed
+     * contract entry is skipped, so a registry newer than this SDK can
+     * never make `CrossdeckContracts` throw inside a host app.
+     */
+    internal fun parseBundle(text: String): LoadedBundle {
         val root = JSONObject(text)
-        val sdkVersion = root.getString("sdkVersion")
-        val bundledIn = root.getString("bundledIn")
-        val arr = root.getJSONArray("contracts")
-        val list = ArrayList<Contract>(arr.length())
-        for (i in 0 until arr.length()) {
-            list.add(parseContract(arr.getJSONObject(i)))
+        val sdkVersion = root.optString("sdkVersion")
+        val bundledIn = root.optString("bundledIn")
+        val arr = root.optJSONArray("contracts")
+        val count = arr?.length() ?: 0
+        val list = ArrayList<Contract>(count)
+        for (i in 0 until count) {
+            val o = arr?.optJSONObject(i) ?: continue
+            try {
+                list.add(parseContract(o))
+            } catch (_: Exception) {
+                // Malformed entry (a required field is missing) — skip it.
+            }
         }
         return LoadedBundle(sdkVersion, bundledIn, list)
     }

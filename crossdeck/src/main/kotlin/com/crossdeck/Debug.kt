@@ -57,7 +57,7 @@ public enum class DebugSignal(public val wireValue: String) {
     /** `track()` / `$error` dropped because consent denied for that channel. */
     SDK_CONSENT_DENIED("sdk.consent_denied"),
 
-    /** Do-Not-Track applied (web parity; N/A on Android but defined for cross-SDK consistency). */
+    /** Do-Not-Track applied: `respectDnt` denied consent at start, or ignored a `setConsent` call. */
     SDK_CONSENT_DNT_APPLIED("sdk.consent_dnt_applied"),
 
     /** PII scrubber redacted a value on the wire. */

@@ -160,26 +160,41 @@ val listener = PurchasesUpdatedListener { result, purchases ->
         responseCode = result.responseCode,
         purchases = purchases?.map { it.toCrossdeck() },
     ) { purchase, outcome ->
-        outcome.onSuccess { /* entitlement is live: cd.isEntitled("pro") */ }
+        outcome.onSuccess { /* verified; acknowledge the purchase with Play now */ }
         outcome.onFailure { err -> Log.w("billing", "sync failed", err) }
     }
 }
 ```
 
 `handleBillingResult` records `purchase.completed` immediately, then calls
-`POST /purchases/sync` with the purchase token. The backend checks the token
+`POST /purchases/sync` with the purchase token and product ID for every
+purchase that has a token. The backend checks the token
 against the Google Play Developer API and returns the customer's updated
 entitlements. Renewals, cancellations, refunds and grace periods after that
 arrive through Real-Time Developer Notifications, with no app code.
 
-**Manual sync** (for example, restoring purchases on a new device):
+Crossdeck never acknowledges or consumes on your behalf: acknowledge each
+purchase with Play after the sync succeeds, as Google requires.
+
+**Restoring a purchase** on a new device:
 
 ```kotlin
 import com.crossdeck.AuditRail
 
-val result = cd.syncPurchases(rail = AuditRail.GOOGLE, purchaseToken = purchase.purchaseToken)
-result.entitlements   // List<PublicEntitlement>, already verified
+val result = cd.syncPurchases(
+    rail = AuditRail.GOOGLE,
+    purchaseToken = purchase.purchaseToken,
+    productId = purchase.products.first(),
+)
+result.entitlements   // List<PublicEntitlement>, verified by the server
 ```
+
+Pass `productId`: Google needs it to look up a one-time product. The same
+purchase sent through `handleBillingResult` and `syncPurchases` produces the
+same request body and idempotency key, so the second call replays the first.
+
+The full flow, including one-time products, acknowledgement and testing with
+license testers, is in the [Google Play purchases guide](https://cross-deck.com/docs/google-play-purchases/).
 
 ## Bank-grade contracts
 
@@ -261,8 +276,8 @@ Web, Node, React Native, and Swift SDKs.
 ### Identity
 
 - **`anonymousId` persists across launches** until `reset()`.
-- **`reset()` regenerates `anonymousId`** so the next anonymous
-  session is not linked to the prior identified user.
+- **`reset()` after an identified user regenerates `anonymousId`**,
+  so the next anonymous session is not linked to that user.
 - **Per-user entitlement cache isolation (v1.4.1).** Bank-grade
   three-layer contract — a freshly identified user must never
   observe the prior user's entitlements via any sync read path:
@@ -288,6 +303,9 @@ Web, Node, React Native, and Swift SDKs.
   default — matches the platform-wide contract. Wire opt-out via
   `setConsent(ConsentState(analytics = false))` for cookie-banner
   / EU AGE-gate flows.
+- **`respectDnt = true` denies all consent before auto-tracking
+  starts**, so nothing is sent, not even the first `session.started`.
+  It cannot be undone at runtime: `setConsent` is ignored.
 
 ### `CrossdeckContracts` — typed access to the bundled contract registry
 
@@ -310,8 +328,8 @@ check(isolation.status == ContractStatus.ENFORCED)
 CrossdeckContracts.byPillar(ContractPillar.ENTITLEMENTS)
 CrossdeckContracts.withStatus(ContractStatus.PROPOSED)
 CrossdeckContracts.findByTestName("identify B makes A entitlements unreachable from in-memory")
-CrossdeckContracts.sdkVersion       // "2.0.1"
-CrossdeckContracts.bundledIn        // "com.cross-deck:crossdeck:2.0.1"
+CrossdeckContracts.sdkVersion       // "2.0.2"
+CrossdeckContracts.bundledIn        // "com.cross-deck:crossdeck:2.0.2"
 ```
 
 The `Contract` data class + `ContractPillar`/`ContractStatus`/`ContractAppliesTo` enums are public. The binary-stability promise (which fields are guaranteed across patch/minor releases) is documented inline on [`Contracts.kt`](./crossdeck/src/main/kotlin/com/crossdeck/Contracts.kt) and at [cross-deck.com/docs/contracts](https://cross-deck.com/docs/contracts/).
@@ -340,7 +358,7 @@ cd.reportContractFailure(ContractFailureInput(
 ))
 ```
 
-No new endpoint, no special ingest path — the event lands in the same pipeline every other `track(...)` call does. It surfaces immediately in the Crossdeck dashboard's live event feed, the breakdown chart (group by `contract_id`, `sdk_platform`), and any alert rule with `event = crossdeck.contract_failed`.
+The report travels on the reliability channel, separate from your own events: it never appears in your dashboard and never counts against your event quota.
 
 Properties stamped on the wire:
 

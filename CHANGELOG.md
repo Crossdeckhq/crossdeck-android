@@ -4,6 +4,27 @@ All notable changes to `@cross-deck/android` will be documented in
 this file. Format follows [Keep a Changelog](https://keepachangelog.com/);
 this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [2.0.2] — 2026-12-07
+
+### Fixed
+
+- `start` no longer crashes on Android 5.0–5.1 (API 21–22), or when the app lacks `ACCESS_NETWORK_STATE`; the library manifest now declares that permission.
+- Performance vitals no longer crash on locales that use a comma as the decimal separator.
+- `CrossdeckContracts` no longer throws on the bundled registry: it models the `diagnostics` pillar, and values it does not recognise become `UNKNOWN`.
+- Fatal crashes are now written to disk by the uncaught handler and sent on the next launch.
+- A modified error returned from `beforeSendError` is now what gets sent.
+- `CrossdeckScreen` records `page.viewed` once per entry instead of twice.
+- `respectDnt = true` now applies before auto-tracking starts, so the first `session.started` is no longer sent, and `setConsent` cannot override it.
+- Tap autocapture records the view under the finger instead of the deepest clickable view in the window.
+- `handleBillingResult` syncs every purchase that has a purchase token, whether or not it has a signature.
+- A repeat delivery of the same Google Play purchase sends the same idempotency key and body, so it no longer fails with `idempotency_key_in_use`.
+- KDoc no longer mentions `Crossdeck.init`, `Crossdeck.NO_TRACK_TAG` or `Crossdeck.diagnostics()`, and describes `sessionResumeThresholdMs` as it behaves.
+
+### Added
+
+- `syncPurchases` takes an optional `productId` and sends it to the server, so one-time products can be restored. `handleBillingResult` passes the purchase's product ID. Existing calls compile and link unchanged.
+- `ContractPillar.DIAGNOSTICS`, and an `UNKNOWN` case on `ContractPillar`, `ContractStatus` and `ContractAppliesTo`. An exhaustive `when` over these enums needs the new branches.
+
 ## [2.0.1] — 2026-12-07
 
 ### Fixed

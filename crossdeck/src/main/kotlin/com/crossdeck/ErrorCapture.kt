@@ -140,6 +140,23 @@ public class ErrorCapture private constructor() {
         }
     }
 
+    /**
+     * Test-only: forget the process-wide JVM-hook state so the next
+     * [install] with `installGlobalHandler = true` registers a fresh
+     * handler. Unit tests restore the JVM default handler themselves.
+     */
+    internal fun resetForTesting() {
+        synchronized(lock) {
+            beforeSend = null
+            captureHandler = null
+            breadcrumbsSnapshot = null
+            selfHostname = null
+            onFatalHook = null
+            priorHandler = null
+            installed = false
+        }
+    }
+
     private fun onFatalHookSnapshot(): ((Throwable) -> Unit)? =
         synchronized(lock) { onFatalHook }
 

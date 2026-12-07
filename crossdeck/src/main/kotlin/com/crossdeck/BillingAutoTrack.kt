@@ -15,16 +15,29 @@ package com.crossdeck
  * ```kotlin
  * val billingClient = BillingClient.newBuilder(context)
  *     .setListener(PurchasesUpdatedListener { result, purchases ->
- *         crossdeck.handleBillingResult(result, purchases)
+ *         crossdeck.handleBillingResult(
+ *             responseCode = result.responseCode,
+ *             purchases = purchases?.map { p ->
+ *                 BillingPurchase(
+ *                     productId = p.products.first(),
+ *                     orderId = p.orderId,
+ *                     purchaseToken = p.purchaseToken,
+ *                     purchaseTimeMillis = p.purchaseTime,
+ *                     signature = p.signature,
+ *                     isAcknowledged = p.isAcknowledged,
+ *                 )
+ *             },
+ *         )
  *     })
  *     .enablePendingPurchases()
  *     .build()
  * ```
  *
  * `handleBillingResult` does two things:
- *   1. Forwards every purchase's signed payload to `/purchases/sync`
- *      via the same backend contract the manual `syncPurchases()`
- *      uses.
+ *   1. Forwards every purchase that has a purchaseToken to
+ *      `/purchases/sync` (token + productId) — the same body the
+ *      manual `syncPurchases(AuditRail.GOOGLE, purchaseToken = …,
+ *      productId = …)` sends.
  *   2. Fires a `purchase.completed` / `purchase.refunded` event
  *      through the normal track() pipeline so dashboards see the
  *      funnel boundary.
@@ -44,8 +57,9 @@ public data class BillingPurchase(
     /** Purchase time in epoch milliseconds. */
     val purchaseTimeMillis: Long,
     /**
-     * The signature Google Play attaches to the purchase JSON so
-     * the backend can verify the receipt cryptographically.
+     * The signature Google Play attaches to the purchase JSON.
+     * Optional and not sent: the backend verifies the purchaseToken
+     * with the Google Play Developer API instead.
      */
     val signature: String?,
     /**
@@ -75,8 +89,8 @@ public data class BillingPurchase(
  * @param responseCode the BillingResult.responseCode (0 = OK).
  * @param purchases the list of [BillingPurchase] entries to report;
  *   builders convert from `com.android.billingclient.api.Purchase`.
- * @param onSyncResult optional callback fired once per signed
- *   purchase after the `/purchases/sync` round-trip completes.
+ * @param onSyncResult optional callback fired once per synced
+ *   purchase (every purchase with a purchaseToken) after the `/purchases/sync` round-trip completes.
  *   Default: no-op. Receives a typed [Result] — `Result.failure`
  *   carries a [CrossdeckError] with `type`, `code`, and
  *   `statusCode` set.
@@ -113,11 +127,15 @@ public fun Crossdeck.handleBillingResult(
         purchase.orderId?.let { props["orderId"] = it }
         track(name, props)
 
-        // Hand the signed payload to the backend for verification.
+        // Hand the purchase to the backend for verification. The
+        // backend verifies the token with the Play Developer API, so
+        // any purchase with a token is synced — the signature is not
+        // needed (it used to gate this, silently skipping purchases
+        // whose signature was empty).
         // Failures propagate via the onSyncResult callback AND emit
         // a `purchase.sync_failed` analytics event (defense-in-depth
         // per founder principle 2).
-        if (!purchase.signature.isNullOrEmpty()) {
+        if (purchase.purchaseToken.isNotEmpty()) {
             syncBillingPurchaseAsync(purchase) { result ->
                 onSyncResult(purchase, result)
             }

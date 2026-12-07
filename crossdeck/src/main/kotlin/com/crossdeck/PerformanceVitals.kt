@@ -247,8 +247,8 @@ private class JankSampler(
         windowStartMs = System.currentTimeMillis()
 
         if (total > 0) {
-            val slowPct = (slow * 100.0 / total).let { String.format("%.2f", it) }
-            val frozenPct = (frozen * 100.0 / total).let { String.format("%.2f", it) }
+            val slowPct = roundToHundredths(slow * 100.0 / total)
+            val frozenPct = roundToHundredths(frozen * 100.0 / total)
             emit(
                 "perf.frame_jank",
                 mapOf(
@@ -256,11 +256,19 @@ private class JankSampler(
                     "totalFrames" to total,
                     "slowFrames" to slow,
                     "frozenFrames" to frozen,
-                    "slowPct" to slowPct.toDouble(),
-                    "frozenPct" to frozenPct.toDouble(),
+                    "slowPct" to slowPct,
+                    "frozenPct" to frozenPct,
                 ),
             )
         }
         handler.postDelayed(::rollup, rollupIntervalMs)
     }
 }
+
+/**
+ * Round to two decimal places without going through a formatted
+ * string. `String.format("%.2f", x).toDouble()` used the device locale,
+ * so on comma-decimal locales (de_DE, fr_FR, pt_BR …) it produced
+ * "12,50" and threw NumberFormatException on the main thread.
+ */
+internal fun roundToHundredths(value: Double): Double = Math.round(value * 100.0) / 100.0

@@ -197,12 +197,14 @@ public data class CrossdeckOptions(
     val enableCrashOnRelaunch: Boolean = true,
 
     /**
-     * Respect a global "do not track" signal. Mirrors Web SDK's
-     * `respectDnt`. When true, the SDK behaves as if
-     * `setConsent(ConsentState(analytics=false, errors=false))`
-     * was called immediately after start — and the consent
-     * cannot be re-enabled at runtime. Use this when the consumer
-     * needs an immutable opt-out (CCPA compliance).
+     * Immutable "do not track" opt-out. Android has no system DNT
+     * signal, so unlike the Web SDK's `respectDnt` (which reacts to the
+     * browser's DNT header) this applies unconditionally when true:
+     * both consent channels start denied — before auto-tracking or
+     * error capture can emit anything, so not even `session.started`
+     * is sent — and [Crossdeck.setConsent] is ignored for the life of
+     * this client. Use this when the consumer needs an opt-out that
+     * code paths can't undo (CCPA compliance).
      */
     val respectDnt: Boolean = false,
 ) {
@@ -309,8 +311,11 @@ public class Crossdeck private constructor(
             val identity = Identity(storage)
             val superProps = SuperProperties(storage)
             val entitlementCache = EntitlementCache(storage)
+            // respectDnt denies both channels from the very first
+            // instruction — before error capture, auto-track or any
+            // other module can emit (session.started used to slip out).
             val consentMgr = ConsentManager(
-                initial = options.initialConsent,
+                initial = if (options.respectDnt) DNT_CONSENT else options.initialConsent,
                 initialScrubPii = options.scrubPii,
             )
             val crumbs = Breadcrumbs(options.breadcrumbCapacity)
@@ -361,6 +366,19 @@ public class Crossdeck private constructor(
                     "sdk_version" to Sdk.VERSION,
                 ),
             )
+            if (options.respectDnt) {
+                options.debugLogger(DebugSignal.SDK_CONSENT_DNT_APPLIED, emptyMap())
+            }
+
+            // The crash-on-relaunch persister must exist BEFORE
+            // installErrorCapture(): the fatal hook binds to it at
+            // install time, and a null persister there meant the
+            // crash file was never written.
+            val persister = if (options.enableCrashOnRelaunch) {
+                CrashOnRelaunch(appCtx.filesDir).also { client.crashOnRelaunch = it }
+            } else {
+                null
+            }
 
             // ALWAYS wire the manual error-capture routing closure so
             // cd.captureError(...) works on every project. The global
@@ -380,9 +398,7 @@ public class Crossdeck private constructor(
             // 1. Crash-on-relaunch — must run BEFORE any other
             //    module so we ingest yesterday's fatal before
             //    today's first event hits the queue.
-            if (options.enableCrashOnRelaunch) {
-                val persister = CrashOnRelaunch(appCtx.filesDir)
-                client.crashOnRelaunch = persister
+            if (persister != null) {
                 val persistedFatal = persister.consumePersistedFatal()
                 if (persistedFatal != null) {
                     client.scope.launch {
@@ -417,7 +433,7 @@ public class Crossdeck private constructor(
 
             // 3. Reachability — flush on offline → online.
             if (options.enableReachabilityFlush) {
-                val reach = Reachability(appCtx) {
+                val reach = Reachability(appCtx, options.debugLogger) {
                     client.scope.launch { client.queue.flush() }
                 }
                 reach.start()
@@ -437,15 +453,6 @@ public class Crossdeck private constructor(
                 client.performanceVitals = perf
             }
 
-            // 5. respectDnt — immutable opt-out, set immediately
-            //    after start so no events fire between options
-            //    parse and consent denial.
-            if (options.respectDnt) {
-                client.setConsent(
-                    ConsentState(analytics = false, errors = false),
-                )
-            }
-
             // Fire-and-forget post-boot work: flush anything
             // rehydrated from the prior session, then heartbeat
             // so the dashboard's onboarding checklist flips LIVE.
@@ -455,6 +462,9 @@ public class Crossdeck private constructor(
             }
             return client
         }
+
+        /** Consent state applied (and locked) when [CrossdeckOptions.respectDnt] is on. */
+        private val DNT_CONSENT = ConsentState(analytics = false, errors = false)
 
         private fun validateOptions(options: CrossdeckOptions) {
             // publicKey must start with cd_pub_ — backend rejects
@@ -837,6 +847,12 @@ public class Crossdeck private constructor(
      * `rail = AuditRail.GOOGLE` (Play Billing purchaseToken). The
      * backend verifies Google purchases with the Play Developer API
      * and the entitlement is live when this call returns.
+     *
+     * @param productId Google Play product ID (`Purchase.products`).
+     *   Send it with `rail = AuditRail.GOOGLE`: a subscription verifies
+     *   from the token alone, but a one-time product can only be
+     *   verified with its productId (the backend otherwise answers
+     *   `missing_required_param`). Ignored for other rails.
      */
     @Throws(CrossdeckError::class)
     public suspend fun syncPurchases(
@@ -845,6 +861,7 @@ public class Crossdeck private constructor(
         signedRenewalInfo: String? = null,
         purchaseToken: String? = null,
         appAccountToken: String? = null,
+        productId: String? = null,
     ): PurchaseResult {
         assertStarted()
         // Snapshot identity for the post-sync cache warm. The
@@ -852,28 +869,31 @@ public class Crossdeck private constructor(
         // from the JWS / purchaseToken); we still need the
         // developerUserId locally to key the entitlement cache.
         val snap = identity.snapshot()
-        val body = PurchaseSyncRequest(
+        val googleProductId = if (rail == AuditRail.GOOGLE) productId else null
+        val body = encodePurchaseSyncBody(
             rail = rail.wireValue,
             signedTransactionInfo = signedTransactionInfo,
             signedRenewalInfo = signedRenewalInfo,
             purchaseToken = purchaseToken,
+            productId = googleProductId,
             appAccountToken = appAccountToken,
         )
-        // Phase 2.2.c — deterministic Idempotency-Key from the
-        // rail-stable identifier. Same JWS / purchaseToken → same
-        // key → backend short-circuits with idempotent_replay:true
-        // on retry. Falls back to the legacy random key only when
-        // no identifier was supplied (shouldn't happen — the
-        // public API validates one is present).
+        // Deterministic Idempotency-Key: same purchase → same key AND
+        // same body, so a retry replays instead of hitting
+        // idempotency_key_in_use. Falls back to a random key only when
+        // no identifier was supplied (the backend then rejects the
+        // body anyway).
         val idempotencyKey = IdempotencyKey.deriveForPurchase(
             rail = rail.wireValue,
             signedTransactionInfo = signedTransactionInfo,
             purchaseToken = purchaseToken,
+            productId = googleProductId,
+            appAccountToken = appAccountToken,
         ) ?: makeIdempotencyKey()
         val outcome = httpRequest(
             method = "POST",
             path = "/purchases/sync",
-            body = encodeJsonBody(body),
+            body = body,
             idempotencyKey = idempotencyKey,
         )
         val responseBody = outcome.envelope?.body
@@ -917,14 +937,35 @@ public class Crossdeck private constructor(
     }
 
     /**
+     * Binary-compatibility shim: the 2.0.1 signature, kept so code
+     * compiled against 2.0.1 still links. Hidden from source, where
+     * the overload above (with `productId`) is the only one.
+     */
+    @Deprecated("Use the overload with productId.", level = DeprecationLevel.HIDDEN)
+    @Throws(CrossdeckError::class)
+    public suspend fun syncPurchases(
+        rail: AuditRail,
+        signedTransactionInfo: String? = null,
+        signedRenewalInfo: String? = null,
+        purchaseToken: String? = null,
+        appAccountToken: String? = null,
+    ): PurchaseResult = syncPurchases(
+        rail = rail,
+        signedTransactionInfo = signedTransactionInfo,
+        signedRenewalInfo = signedRenewalInfo,
+        purchaseToken = purchaseToken,
+        appAccountToken = appAccountToken,
+        productId = null,
+    )
+
+    /**
      * Fetch the current entitlement set from the server and warm
      * the local cache. Returns the freshly-fetched set so the
      * caller can render UI immediately.
      *
      * On a 5xx / network failure the cache is preserved (last-
-     * known-good wins) and the failure is recorded via
-     * `markRefreshFailed` so [EntitlementCache.freshness] surfaces
-     * it to UI. Bank-grade: never fail a paying customer down to
+     * known-good wins) and the failure is recorded on the cache via
+     * `markRefreshFailed`. Bank-grade: never fail a paying customer down to
      * free because of a transient network blip.
      */
     @Throws(CrossdeckError::class)
@@ -1134,7 +1175,19 @@ public class Crossdeck private constructor(
         synchronized(errorStateLock) { runtimeBeforeSend = handler }
     }
 
+    /**
+     * Update per-channel consent. Ignored when
+     * [CrossdeckOptions.respectDnt] is on: that opt-out is immutable for
+     * the life of this client (matches the Web SDK's DNT lock).
+     */
     public fun setConsent(state: ConsentState) {
+        if (options.respectDnt) {
+            options.debugLogger(
+                DebugSignal.SDK_CONSENT_DNT_APPLIED,
+                mapOf("ignored" to "setConsent"),
+            )
+            return
+        }
         consent.update(state)
         options.debugLogger(
             DebugSignal.SDK_CONSENT_CHANGED,
@@ -1284,26 +1337,31 @@ public class Crossdeck private constructor(
      */
     internal suspend fun syncBillingPurchase(purchase: BillingPurchase): Result<Unit> {
         return try {
-            val body = JSONObject().apply {
-                put("rail", "google")
-                put("productId", purchase.productId)
-                put("purchaseToken", purchase.purchaseToken)
-                put("purchaseTimeMillis", purchase.purchaseTimeMillis)
-                purchase.orderId?.let { put("orderId", it) }
-                purchase.signature?.let { put("signature", it) }
-                put("isAcknowledged", purchase.isAcknowledged)
-            }.toString().toByteArray(Charsets.UTF_8)
+            // Same canonical body (and therefore the same
+            // Idempotency-Key) as syncPurchases(GOOGLE, purchaseToken,
+            // productId = …), so the auto and manual paths collapse on
+            // the backend. Client-side metadata (purchaseTimeMillis,
+            // orderId, signature, isAcknowledged) is no longer sent:
+            // the backend ignores it — it reads the truth from the Play
+            // Developer API — and isAcknowledged flipping between two
+            // deliveries of one purchase made the body differ under
+            // the same key (idempotency_key_in_use).
+            val body = encodePurchaseSyncBody(
+                rail = "google",
+                purchaseToken = purchase.purchaseToken,
+                productId = purchase.productId,
+            )
 
-            // Phase 2.2.c — deterministic Idempotency-Key from the
-            // Google purchaseToken so a retry (network blip, Play
-            // re-delivery, app-crash mid-flight) lands on the same
-            // key + the backend short-circuits with
+            // Deterministic Idempotency-Key so a retry (network blip,
+            // Play re-delivery, app-crash mid-flight) lands on the
+            // same key and the backend short-circuits with
             // idempotent_replay:true. Falls back to a fresh random
-            // only when purchaseToken is somehow absent (defensive
-            // — auto-track always supplies one).
+            // only when purchaseToken is somehow absent (defensive —
+            // handleBillingResult skips empty tokens).
             val idempotencyKey = IdempotencyKey.deriveForPurchase(
                 rail = "google",
                 purchaseToken = purchase.purchaseToken,
+                productId = purchase.productId,
             ) ?: ("auto_purch_" + java.util.UUID.randomUUID()
                 .toString()
                 .lowercase()
@@ -1499,16 +1557,44 @@ public class Crossdeck private constructor(
             selfHostname = selfHostname,
             installGlobalHandler = options.captureUncaughtExceptions,
             onFatal = persistFatal,
-            capture = { event ->
+            capture = { captured ->
                 // Errors-consent gate. Sync read so we don't pay
                 // an indirection on the crash path.
                 val consentSnap = consent.state
                 if (!consentSnap.errors) {
                     options.debugLogger(
                         DebugSignal.SDK_CONSENT_DENIED,
-                        mapOf("channel" to "errors", "type" to event.type),
+                        mapOf("channel" to "errors", "type" to captured.type),
                     )
                     return@install
+                }
+
+                // Runtime beforeSend runs BEFORE the wire event is
+                // built, so the value it returns is what ships.
+                // Returning null drops the error. A hook that throws
+                // falls back to the original error rather than losing
+                // the report. Matches the Web SDK pipeline.
+                val errState = snapshotErrorState()
+                val hook = errState.beforeSend
+                val event: CapturedError = if (hook == null) {
+                    captured
+                } else {
+                    val returned = try {
+                        hook(captured)
+                    } catch (_: Throwable) {
+                        captured
+                    }
+                    if (returned == null) {
+                        options.debugLogger(
+                            DebugSignal.SDK_CONSENT_DENIED,
+                            mapOf(
+                                "channel" to "errors",
+                                "reason" to "beforeSend_returned_nil",
+                            ),
+                        )
+                        return@install
+                    }
+                    returned
                 }
 
                 val idSnap = identity.snapshot()
@@ -1528,7 +1614,6 @@ public class Crossdeck private constructor(
 
                 // Runtime tags + context. Mirrors Web/Node/RN/Swift
                 // — dashboard surfaces these as search facets.
-                val errState = snapshotErrorState()
                 if (errState.tags.isNotEmpty()) props["error.tags"] = errState.tags
                 if (errState.context.isNotEmpty()) props["error.context"] = errState.context
                 if (stackStrings.isNotEmpty()) props["error.stack"] = stackStrings
@@ -1549,20 +1634,6 @@ public class Crossdeck private constructor(
                         }
                         dict
                     }
-                }
-
-                // Runtime beforeSend — returning null drops the
-                // error. Matches Web/Node/RN/Swift.
-                val hook = errState.beforeSend
-                if (hook != null && hook(event) == null) {
-                    options.debugLogger(
-                        DebugSignal.SDK_CONSENT_DENIED,
-                        mapOf(
-                            "channel" to "errors",
-                            "reason" to "beforeSend_returned_nil",
-                        ),
-                    )
-                    return@install
                 }
 
                 val wire = WireEvent(
@@ -1696,16 +1767,6 @@ public class Crossdeck private constructor(
         return o.toString().toByteArray(Charsets.UTF_8)
     }
 
-    private fun encodeJsonBody(req: PurchaseSyncRequest): ByteArray {
-        val o = JSONObject()
-        o.put("rail", req.rail)
-        req.signedTransactionInfo?.let { o.put("signedTransactionInfo", it) }
-        req.signedRenewalInfo?.let { o.put("signedRenewalInfo", it) }
-        req.purchaseToken?.let { o.put("purchaseToken", it) }
-        req.appAccountToken?.let { o.put("appAccountToken", it) }
-        return o.toString().toByteArray(Charsets.UTF_8)
-    }
-
     private fun decodeAliasResult(body: String): AliasResult {
         val root = JSONObject(body)
         val crossdeckCustomerId = root.optString("crossdeckCustomerId").takeIf { it.isNotEmpty() }
@@ -1836,4 +1897,30 @@ public class Crossdeck private constructor(
 
     private fun makeIdempotencyKey(): String =
         "batch_" + UUID.randomUUID().toString().lowercase().replace("-", "")
+}
+
+/**
+ * The one `/purchases/sync` body encoder, shared by [Crossdeck.syncPurchases]
+ * and the Play Billing auto path so the same purchase always produces
+ * the same bytes (the backend compares bodies under one Idempotency-Key).
+ * Fixed field order; null fields are omitted, and an empty productId or
+ * appAccountToken is treated as absent, exactly as
+ * [IdempotencyKey.deriveForPurchase] treats them.
+ */
+internal fun encodePurchaseSyncBody(
+    rail: String,
+    signedTransactionInfo: String? = null,
+    signedRenewalInfo: String? = null,
+    purchaseToken: String? = null,
+    productId: String? = null,
+    appAccountToken: String? = null,
+): ByteArray {
+    val o = JSONObject()
+    o.put("rail", rail)
+    signedTransactionInfo?.let { o.put("signedTransactionInfo", it) }
+    signedRenewalInfo?.let { o.put("signedRenewalInfo", it) }
+    purchaseToken?.let { o.put("purchaseToken", it) }
+    productId?.takeIf { it.isNotEmpty() }?.let { o.put("productId", it) }
+    appAccountToken?.takeIf { it.isNotEmpty() }?.let { o.put("appAccountToken", it) }
+    return o.toString().toByteArray(Charsets.UTF_8)
 }

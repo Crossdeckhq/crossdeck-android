@@ -48,10 +48,15 @@ public data class AutoTrackConfig(
      */
     val taps: Boolean = true,
     /**
-     * Idle threshold before a foreground-resume starts a new
-     * session. Default 30 minutes — matches GA4 / Mixpanel / Web
-     * SDK / Swift SDK convention. Below the threshold, a quick
-     * background-foreground keeps the same `sessionId`.
+     * Idle threshold used to label a resumed session. Default 30
+     * minutes.
+     *
+     * Note: every app-background ends the current session
+     * (`session.ended`, reason `background`) and every return to the
+     * foreground starts a new one with a new `sessionId`, however
+     * short the gap. This value only sets the new `session.started`
+     * event's `reason`: `resume` when the app was in the background
+     * for less than the threshold, `resume_idle` otherwise.
      */
     val sessionResumeThresholdMs: Long = 30L * 60L * 1000L,
 ) {
@@ -170,6 +175,29 @@ internal class AutoTracker private constructor() {
             installer?.invoke()
             starter?.invoke()
             return ret
+        }
+    }
+
+    /**
+     * Test-only: return the process-wide tracker to its initial state
+     * so JVM unit tests that call [Crossdeck.start] don't leak a
+     * session or listeners into each other.
+     */
+    internal fun resetForTesting() {
+        synchronized(lock) {
+            listeners.clear()
+            sessionId = null
+            sessionStartedAt = null
+            lastBackgroundedAt = null
+            sessionEndEmitted = false
+            anySessionsOn = false
+            anyScreenViewsOn = false
+            anyTapsOn = false
+            observersInstalled = false
+            lastScreenViewAt = 0
+            lastScreenViewName = null
+            lastTapAt = 0
+            lastTapKey = null
         }
     }
 
@@ -341,9 +369,9 @@ internal class AutoTracker private constructor() {
     /**
      * Wrap the Window.Callback so every dispatched touch event
      * flows through our capture before the activity processes it.
-     * We only fire on ACTION_UP at the touch's deepest interactive
-     * view. The view-tree walk is bounded so a deeply nested view
-     * can't pin a UI thread.
+     * We only fire on ACTION_UP, for the deepest tap target under the
+     * touch point. The view-tree walk is bounded so a deeply nested
+     * view can't pin a UI thread.
      */
     private fun installTapWrapper(window: Window) {
         val original = window.callback ?: return
@@ -370,52 +398,28 @@ internal class AutoTracker private constructor() {
     }
 
     private fun findTappedView(root: View, x: Int, y: Int): View? {
-        // Hit-test walk: from root, find the deepest visible view
-        // intersecting the touch point with isClickable or content
-        // description set. Cap at 16 levels deep — matches Swift's
-        // walk-up-16 for parity. Jetpack Compose hierarchies on
-        // modern apps comfortably exceed 8 levels from the
-        // AndroidComposeView root, and the cap bounds pathological
-        // layouts at a depth a real human couldn't actually tap on.
-        var best: View? = null
-        var bestDepth = -1
+        // Hit-test by the touch point. The MotionEvent handed to the
+        // Window.Callback is in window coordinates, and
+        // getLocationInWindow() puts each view in the same frame.
         val location = IntArray(2)
-
-        fun visit(v: View, depth: Int) {
-            if (depth > 16) return
-            if (v.visibility != View.VISIBLE) return
-            v.getLocationOnScreen(location)
-            // Window-relative coordinates: subtract the decor's
-            // origin to get the touch's coordinate within this view.
-            // For simplicity we compute child-relative hit test using
-            // the local x/y after offset.
-            val left = location[0]
-            val top = location[1]
-            // Compute screen-space x/y from MotionEvent coordinates:
-            // event x/y are relative to the root, and decor screen
-            // location accounts for status bar. We approximate by
-            // skipping the screen-space conversion — most Android
-            // views with isClickable + content description will be
-            // captured by their hierarchy ancestors anyway.
-            // Bank-grade compromise: use isClickable + accessibility
-            // signal as the "this is a tap target" filter rather
-            // than precise hit-testing.
-            val hasClickable = v.isClickable
-            val hasContentDesc = !v.contentDescription.isNullOrEmpty()
-            if ((hasClickable || hasContentDesc) && depth > bestDepth) {
-                best = v
-                bestDepth = depth
-            }
-            if (v is android.view.ViewGroup) {
-                val childCount = v.childCount
-                for (i in 0 until childCount) {
-                    val child = v.getChildAt(i) ?: continue
-                    visit(child, depth + 1)
+        return hitTestTapTarget(
+            root = root,
+            x = x,
+            y = y,
+            isVisible = { it.visibility == View.VISIBLE },
+            bounds = { v ->
+                v.getLocationInWindow(location)
+                TapBounds(location[0], location[1], v.width, v.height)
+            },
+            children = { v ->
+                if (v is android.view.ViewGroup) {
+                    (0 until v.childCount).mapNotNull { v.getChildAt(it) }
+                } else {
+                    emptyList()
                 }
-            }
-        }
-        visit(root, 0)
-        return best
+            },
+            isTarget = { it.isClickable || !it.contentDescription.isNullOrEmpty() },
+        )
     }
 
     private fun isOptedOut(view: View): Boolean {
@@ -561,12 +565,52 @@ internal class AutoTracker private constructor() {
     )
 
     /**
-     * Tag id slot for the cd-noTrack opt-out. Consumers can call
-     * `view.setTag(Crossdeck.NO_TRACK_TAG, true)` (a value defined
-     * in Crossdeck.kt) to exclude a specific view + its subtree.
-     * Lives here so the tag id is shared between tagger and reader.
+     * Internal tag key for the cd-noTrack opt-out. There is no public
+     * tag constant: to exclude a view (and its subtree) from tap
+     * autocapture, put `cd-noTrack` in its `contentDescription`
+     * ([isOptedOut] checks the view and up to 5 ancestors).
      */
     private val R_id_cd_noTrack: Int = "cd-noTrack".hashCode()
+}
+
+/** A view's rectangle in window coordinates. */
+internal data class TapBounds(val left: Int, val top: Int, val width: Int, val height: Int) {
+    fun contains(x: Int, y: Int): Boolean =
+        x >= left && x < left + width && y >= top && y < top + height
+}
+
+/**
+ * Find the tap target under (x, y): descend only into nodes whose
+ * bounds contain the point, try children topmost-first (last drawn
+ * wins, as in Android's own touch dispatch), and return the deepest
+ * node that is a tap target (clickable or labelled). If no descendant
+ * under the point qualifies, the nearest qualifying ancestor wins.
+ *
+ * Depth is capped at [maxDepth] (16, matching Swift's walk) so a
+ * pathological hierarchy can't pin the UI thread. Pure over the tree
+ * accessors so it is unit-testable without Android views.
+ */
+internal fun <T : Any> hitTestTapTarget(
+    root: T,
+    x: Int,
+    y: Int,
+    isVisible: (T) -> Boolean,
+    bounds: (T) -> TapBounds,
+    children: (T) -> List<T>,
+    isTarget: (T) -> Boolean,
+    maxDepth: Int = 16,
+): T? {
+    fun hit(node: T, depth: Int): T? {
+        if (depth > maxDepth) return null
+        if (!isVisible(node)) return null
+        if (!bounds(node).contains(x, y)) return null
+        val kids = children(node)
+        for (i in kids.indices.reversed()) {
+            hit(kids[i], depth + 1)?.let { return it }
+        }
+        return if (isTarget(node)) node else null
+    }
+    return hit(root, 0)
 }
 
 /**

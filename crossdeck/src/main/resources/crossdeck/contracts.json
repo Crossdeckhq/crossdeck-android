@@ -1,9 +1,9 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "generatedAt": "2026-12-07T07:49:48.329Z",
+  "generatedAt": "2026-12-07T08:41:32.154Z",
   "sdk": "com.cross-deck:crossdeck",
-  "sdkVersion": "2.0.1",
-  "bundledIn": "com.cross-deck:crossdeck:2.0.1",
+  "sdkVersion": "2.0.2",
+  "bundledIn": "com.cross-deck:crossdeck:2.0.2",
   "count": 8,
   "contracts": [
     {
@@ -30,7 +30,7 @@
       ],
       "registeredAt": "2026-05-26",
       "firstRegisteredIn": "bank-grade reconciliation v1.4.0 — phase 1.1",
-      "bundledIn": "com.cross-deck:crossdeck:2.0.1"
+      "bundledIn": "com.cross-deck:crossdeck:2.0.2"
     },
     {
       "id": "contract-failed-payload-schema-lock",
@@ -152,7 +152,7 @@
         "legal/security/index.html#diagnostic",
         "legal/sdk-data/index.html#b-diagnostic"
       ],
-      "bundledIn": "com.cross-deck:crossdeck:2.0.1"
+      "bundledIn": "com.cross-deck:crossdeck:2.0.2"
     },
     {
       "id": "error-envelope-shape",
@@ -191,7 +191,7 @@
       ],
       "registeredAt": "2026-05-26",
       "firstRegisteredIn": "bank-grade reconciliation v1.4.0 — phase 8 (codifies existing contract)",
-      "bundledIn": "com.cross-deck:crossdeck:2.0.1"
+      "bundledIn": "com.cross-deck:crossdeck:2.0.2"
     },
     {
       "id": "flush-interval-parity",
@@ -236,7 +236,7 @@
       ],
       "registeredAt": "2026-05-26",
       "firstRegisteredIn": "bank-grade reconciliation v1.4.0 — phase 3.3",
-      "bundledIn": "com.cross-deck:crossdeck:2.0.1"
+      "bundledIn": "com.cross-deck:crossdeck:2.0.2"
     },
     {
       "id": "idempotency-key-deterministic",
@@ -341,7 +341,7 @@
       ],
       "registeredAt": "2026-05-26",
       "firstRegisteredIn": "bank-grade reconciliation v1.4.0 — phase 2.2.a + 2.2.b + 2.2.c",
-      "bundledIn": "com.cross-deck:crossdeck:2.0.1"
+      "bundledIn": "com.cross-deck:crossdeck:2.0.2"
     },
     {
       "id": "native-error-type-wire-vocab",
@@ -384,7 +384,7 @@
       ],
       "registeredAt": "2026-05-26",
       "firstRegisteredIn": "bank-grade reconciliation v1.4.0 — phase 6.1",
-      "bundledIn": "com.cross-deck:crossdeck:2.0.1"
+      "bundledIn": "com.cross-deck:crossdeck:2.0.2"
     },
     {
       "id": "per-user-cache-isolation",
@@ -463,7 +463,7 @@
       ],
       "registeredAt": "2026-05-26",
       "firstRegisteredIn": "bank-grade reconciliation v1.4.0 — phase 1.3 (web/RN) + dogfood-gap fix (swift + android)",
-      "bundledIn": "com.cross-deck:crossdeck:2.0.1"
+      "bundledIn": "com.cross-deck:crossdeck:2.0.2"
     },
     {
       "id": "sync-purchases-funnel-parity",
@@ -496,7 +496,7 @@
       ],
       "registeredAt": "2026-05-26",
       "firstRegisteredIn": "bank-grade reconciliation v1.4.0 — phase 3.5",
-      "bundledIn": "com.cross-deck:crossdeck:2.0.1"
+      "bundledIn": "com.cross-deck:crossdeck:2.0.2"
     }
   ]
 }

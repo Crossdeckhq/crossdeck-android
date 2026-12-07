@@ -128,7 +128,11 @@ public class EntitlementCache(
         return list.any { it.key == key }
     }
 
-    /** Freshness diagnostic — exposed via `Crossdeck.diagnostics()`. */
+    /**
+     * Freshness diagnostic: `(lastUpdated, isStale, lastRefreshFailedAt)`
+     * for the current user's snapshot, or null when the cache is cold.
+     * Not currently surfaced on the [Crossdeck] facade.
+     */
     public fun freshness(): Triple<Long, Boolean, Long?>? {
         val snap = synchronized(lock) { current } ?: return null
         val now = System.currentTimeMillis()

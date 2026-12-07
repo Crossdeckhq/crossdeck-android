@@ -25,7 +25,7 @@ plugins {
 // build on drift, and the monorepo's scripts/sync-sdk-versions.mjs +
 // sdks/android/scripts/emit-contracts.mjs parse this exact line.
 group = "com.cross-deck"
-version = "2.0.1"
+version = "2.0.2"
 
 android {
     namespace = "com.crossdeck"
