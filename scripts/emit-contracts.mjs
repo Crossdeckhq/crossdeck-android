@@ -54,7 +54,7 @@ function collectContracts(dir) {
 }
 
 const sdkVersion = readSdkVersion();
-const bundledIn = `com.crossdeck:crossdeck:${sdkVersion}`;
+const bundledIn = `com.cross-deck:crossdeck:${sdkVersion}`;
 
 if (!fs.existsSync(resourcesDir)) {
   fs.mkdirSync(resourcesDir, { recursive: true });
@@ -76,7 +76,7 @@ matching.sort((a, b) => a.id.localeCompare(b.id));
 const payload = {
   $schema: "https://json-schema.org/draft/2020-12/schema",
   generatedAt: new Date().toISOString(),
-  sdk: "com.crossdeck:crossdeck",
+  sdk: "com.cross-deck:crossdeck",
   sdkVersion,
   bundledIn,
   count: matching.length,

@@ -6,26 +6,27 @@ customer timeline alongside your web and iOS users.
 
 [Developer documentation](https://cross-deck.com/docs/)
 
-> ⚠️ **PRE-RELEASE — not yet published.** This SDK is source-complete in
-> the monorepo but has **not shipped to Maven Central**; the Gradle
-> coordinates below will not resolve yet. The first public release will
-> be **v2.0.0**, born conformant to Event Envelope v1 (the server's
-> wire-format floor for Android is 2.0.0 — earlier builds are never
-> accepted). Until then, treat everything below as a preview of the
-> shipped surface.
+[![Maven Central](https://img.shields.io/maven-central/v/com.cross-deck/crossdeck)](https://central.sonatype.com/artifact/com.cross-deck/crossdeck)
 
-> **Status: v1.4.1 — full bank-grade parity.** Modeled line-for-line
-> on the Web, Node, React Native, and Swift v1.2.0 SDKs. v1.2.0 adds
-> **auto-tracking** (sessions, screen views, tap autocapture),
-> **performance vitals** (cold launch, ANR detection, frame jank),
-> **ProcessLifecycleOwner** foreground/background, **network-edge
-> flush**, **crash-on-relaunch** persistence, Google Play Billing
-> helpers, deep-link + push attribution helpers, and Mixpanel-style
-> `group()` API. Same cross-platform event vocabulary
-> (`session.started`, `page.viewed`, `element.clicked`) as Swift +
-> Web SDKs — one dashboard query returns all platforms. Two runtime
-> dependencies (`kotlinx-coroutines-android`,
-> `androidx.lifecycle:lifecycle-process`).
+```kotlin
+dependencies {
+    implementation("com.cross-deck:crossdeck:2.+")
+    // Compose apps only:
+    implementation("com.cross-deck:crossdeck-compose:2.+")
+}
+```
+
+> **Status: v2.0 — full bank-grade parity.** Modeled line-for-line
+> on the Web, Node, React Native, and Swift SDKs: **auto-tracking**
+> (sessions, screen views, tap autocapture), **performance vitals**
+> (cold launch, ANR detection, frame jank), **ProcessLifecycleOwner**
+> foreground/background, **network-edge flush**, **crash-on-relaunch**
+> persistence, Google Play Billing helpers, deep-link + push
+> attribution helpers, and Mixpanel-style `group()` API. Same
+> cross-platform event vocabulary (`session.started`, `page.viewed`,
+> `element.clicked`) as Swift + Web SDKs — one dashboard query returns
+> all platforms. Two runtime dependencies
+> (`kotlinx-coroutines-android`, `androidx.lifecycle:lifecycle-process`).
 
 ## Three pillars
 
@@ -36,6 +37,10 @@ customer timeline alongside your web and iOS users.
 | **Entitlements** | Synchronous read of "is this customer entitled to feature X?" with on-device cache and async refresh. | Paywall gates without a network round-trip. |
 
 ## Install
+
+The SDK is published to Maven Central under the group `com.cross-deck`
+(the Maven Central namespace for cross-deck.com). The Kotlin package you
+import is `com.crossdeck`.
 
 ### Gradle (Kotlin DSL)
 
@@ -49,7 +54,12 @@ dependencyResolutionManagement {
 
 // app/build.gradle.kts
 dependencies {
-    implementation("com.crossdeck:crossdeck:1.+")
+    implementation("com.cross-deck:crossdeck:2.+")
+
+    // Optional — Jetpack Compose screen tracking
+    // (com.crossdeck.compose.CrossdeckScreen / Modifier.crossdeckScreen).
+    // Only add this if your app uses Compose.
+    implementation("com.cross-deck:crossdeck-compose:2.+")
 }
 ```
 
@@ -58,11 +68,15 @@ dependencies {
 ```groovy
 // app/build.gradle
 dependencies {
-    implementation 'com.crossdeck:crossdeck:1.+'
+    implementation 'com.cross-deck:crossdeck:2.+'
+    // Optional — Jetpack Compose helpers:
+    implementation 'com.cross-deck:crossdeck-compose:2.+'
 }
 ```
 
 Requires `minSdk = 21` (Android 5.0+), Java 17, Kotlin 1.9+.
+`crossdeck-compose` additionally requires Jetpack Compose in your app
+(it declares Compose runtime/ui 1.6.7 as a floor; your Compose BOM wins).
 
 ## Quickstart
 
@@ -170,9 +184,8 @@ Web, Node, React Native, and Swift SDKs.
   one wire shape, no drift between paths.
 - **Canonical rail token.** Android emits `rail = "google"` on the
   wire — matches `PaymentRail` in `backend/src/lib/types.ts`. The
-  endpoint currently returns 501 `google_not_supported`; that
-  flows through as a typed failure unchanged when the Play
-  Developer API reconciliation worker lights up.
+  backend verifies the purchase token with the Google Play
+  Developer API and the entitlement is live on return.
 - **Typed errors — no silent swallow.** A failed `/purchases/sync`
   surfaces on THREE independent channels:
   1. `purchase.sync_failed` analytics event with `errorType`,
@@ -241,8 +254,8 @@ check(isolation.status == ContractStatus.ENFORCED)
 CrossdeckContracts.byPillar(ContractPillar.ENTITLEMENTS)
 CrossdeckContracts.withStatus(ContractStatus.PROPOSED)
 CrossdeckContracts.findByTestName("identify B makes A entitlements unreachable from in-memory")
-CrossdeckContracts.sdkVersion       // "1.4.1"
-CrossdeckContracts.bundledIn        // "com.crossdeck:crossdeck:1.4.1"
+CrossdeckContracts.sdkVersion       // "2.0.1"
+CrossdeckContracts.bundledIn        // "com.cross-deck:crossdeck:2.0.1"
 ```
 
 The `Contract` data class + `ContractPillar`/`ContractStatus`/`ContractAppliesTo` enums are public. The binary-stability promise (which fields are guaranteed across patch/minor releases) is documented inline on `Contracts.kt` and in the monorepo's [`contracts/README.md`](https://github.com/VistaApps-za/crossdeck/blob/main/contracts/README.md).
@@ -290,8 +303,8 @@ The wire shape is schema-locked at [`contracts/diagnostics/contract-failed-paylo
 
 - Android 5.0+ (API 21+)
 - Kotlin 1.9+, Java 17 toolchain
-- StoreKit-style purchase rail: Apple supported via `rail = APPLE`
-  on Apple platforms; Google Play (`rail = GOOGLE`) ships in v1.1
+- Purchase rails: Google Play Billing (`rail = GOOGLE`), verified
+  server-side; Apple (`rail = APPLE`) for cross-platform apps
 
 ## Dependencies
 

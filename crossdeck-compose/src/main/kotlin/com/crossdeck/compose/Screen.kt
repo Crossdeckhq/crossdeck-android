@@ -16,9 +16,10 @@
 //   `page.viewed` once per screen-enter, with the human-readable name
 //   the dashboard's Pages tab groups on.
 //
-// Scope: Compose is `compileOnly` on the SDK module — non-Compose
-// consumers never pull the dependency. Hosts that already depend on
-// Compose get the helpers for free.
+// Scope: shipped as the separate, optional artifact
+// `com.cross-deck:crossdeck-compose` — non-Compose consumers of
+// `com.cross-deck:crossdeck` never see Compose classes. Compose hosts
+// add the one extra dependency.
 
 package com.crossdeck.compose
 

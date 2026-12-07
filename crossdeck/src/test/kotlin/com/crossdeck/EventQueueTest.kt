@@ -213,7 +213,15 @@ class EventQueueTest {
                 else ScriptedHttp.success()
             }
         }
-        val q = EventQueue(http, storage, env(), config = EventQueueConfig(batchSize = 1))
+        // retryAfterMs = 0 is non-positive, so RetryPolicy falls through
+        // to full-jitter backoff (RetryPolicyTest pins that contract) —
+        // a random 0..baseMs wait that would gate the immediate re-flush
+        // below. baseMs = 0 makes the backoff deterministically zero so
+        // this test exercises exactly what it names: key reuse.
+        val q = EventQueue(
+            http, storage, env(),
+            config = EventQueueConfig(batchSize = 1, retry = RetryPolicy(baseMs = 0L)),
+        )
         q.enqueue(wireEvent("idem"))
         // Second flush — should pick up the same pendingBatch and reuse the key.
         q.flush()
@@ -225,6 +233,29 @@ class EventQueueTest {
             http.calls[1].idempotencyKey,
         )
         assertEquals(0, q.stats().pending)
+    }
+
+    @Test
+    fun `batch body carries the Event Envelope v1 batch fields`() = runTest {
+        val http = ScriptedHttp()
+        val q = EventQueue(http, FakeStorage(), env(), config = EventQueueConfig(batchSize = 1))
+        q.enqueue(wireEvent("envelope"))
+
+        assertEquals(1, http.callCount.get())
+        val root = org.json.JSONObject(String(http.calls[0].body, Charsets.UTF_8))
+        // Integer 1 at the batch level — the server's 426 floor
+        // (sdk-version-policy.ts MIN_SUPPORTED_ENVELOPE_VERSION) reads it.
+        assertTrue("envelopeVersion must be present", root.has("envelopeVersion"))
+        assertEquals(1, root.get("envelopeVersion"))
+        assertEquals(EVENT_ENVELOPE_VERSION, root.getInt("envelopeVersion"))
+        // Distinct from the SDK build version.
+        assertEquals("@cross-deck/android", root.getJSONObject("sdk").getString("name"))
+        assertEquals(Sdk.VERSION, root.getJSONObject("sdk").getString("version"))
+        assertEquals("app_test", root.getString("appId"))
+        assertEquals(Environment.PRODUCTION.wireValue, root.getString("environment"))
+        assertEquals(1, root.getJSONArray("events").length())
+        // Batch-level only — never stamped per event.
+        assertTrue(!root.getJSONArray("events").getJSONObject(0).has("envelopeVersion"))
     }
 
     @Test

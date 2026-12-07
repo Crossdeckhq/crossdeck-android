@@ -19,11 +19,9 @@
 //
 //   * POST /purchases/sync body — { rail, signedTransactionInfo?,
 //     signedRenewalInfo?, purchaseToken?, appAccountToken? }
-//     v1.0.0 supports rail=apple AND rail=google (matches the wire
-//     contract); backend currently rejects rail=google with
-//     `google_not_supported` (v1.1 wires Google Play). Android
-//     consumers calling syncPurchases(rail=GOOGLE, ...) will see
-//     that 4xx until backend lights up.
+//     rail=apple verifies StoreKit 2 JWS; rail=google verifies the
+//     purchaseToken against the Google Play Developer API and
+//     projects entitlements immediately (no wait for the RTDN).
 //
 //   * GET /sdk/heartbeat — no body. Backend reads appId + env from
 //     the API key + the Crossdeck-Sdk-Version header.
@@ -133,8 +131,8 @@ public data class ForgetIdentityRequest(
  * backend/src/api/v1-purchases-validation.ts:27.
  *
  * Apple StoreKit 2 fields ride on `signedTransactionInfo` +
- * `signedRenewalInfo`. Google Play (v1.1) rides on
- * `purchaseToken`. Backend will reject mismatches.
+ * `signedRenewalInfo`. Google Play rides on `purchaseToken`.
+ * Backend will reject mismatches.
  */
 public data class PurchaseSyncRequest(
     val rail: String,

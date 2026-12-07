@@ -71,6 +71,16 @@ public data class QueueStats(
 
 public data class BatchEnvelope(val appId: String, val environment: Environment)
 
+/**
+ * Event Envelope spec v1 §1 (backend/docs/event-envelope-spec-v1.md):
+ * the batch-level integer wire-schema version — the server's "can I
+ * parse this?" field. DISTINCT from `sdk.version` ("which build is in
+ * the wild?"). Bumped only on a breaking wire change. Ingest refuses a
+ * batch whose `envelopeVersion` is missing or below the floor (426
+ * `sdk_version_unsupported`), so every POST /v1/events body carries it.
+ */
+internal const val EVENT_ENVELOPE_VERSION: Int = 1
+
 private data class PendingBatch(
     val events: List<WireEvent>,
     val idempotencyKey: String,
@@ -291,10 +301,12 @@ public class EventQueue(
     // ----- JSON wire encoder -----
 
     private fun encodeBatch(events: List<WireEvent>): ByteArray {
-        // NorthStar §13.1 envelope (matches backend
-        // v1-events-validation.ts:103 BatchEnvelope): appId,
-        // environment, sdk: { name, version }, events.
+        // NorthStar §13.1 / Event Envelope spec v1 §1 (matches
+        // backend v1-events-validation.ts BatchEnvelope):
+        // envelopeVersion, appId, environment, sdk: { name, version },
+        // events. Mirrors the web SDK's event-queue.ts body.
         val root = JSONObject()
+        root.put("envelopeVersion", EVENT_ENVELOPE_VERSION)
         root.put("appId", envelope.appId)
         root.put("environment", envelope.environment.wireValue)
         val sdk = JSONObject()

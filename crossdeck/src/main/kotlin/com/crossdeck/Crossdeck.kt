@@ -833,11 +833,10 @@ public class Crossdeck private constructor(
      * and entitlement projection. Wire this from Google Play
      * Billing or StoreKit transaction callbacks.
      *
-     * v1.0.0 accepts `rail = AuditRail.APPLE`. `AuditRail.GOOGLE`
-     * is reserved for v1.1 (backend currently returns
-     * `google_not_supported`); we still accept it on the wire so
-     * the caller's call-site doesn't change when the backend
-     * lights up.
+     * Accepts `rail = AuditRail.APPLE` (StoreKit 2 JWS) and
+     * `rail = AuditRail.GOOGLE` (Play Billing purchaseToken). The
+     * backend verifies Google purchases with the Play Developer API
+     * and the entitlement is live when this call returns.
      */
     @Throws(CrossdeckError::class)
     public suspend fun syncPurchases(
@@ -1034,7 +1033,12 @@ public class Crossdeck private constructor(
 
     public fun reset() {
         assertStarted()
-        identity.reset()
+        // Only churn the anonymousId on a REAL logout (there was an
+        // identified user). Skipping the re-mint when anonymous is the
+        // fragmentation fix — auth-mirroring that fires reset() on every
+        // anonymous app launch must not re-mint the anon id per launch
+        // (CD-134). The rest still clears this session's accumulated state.
+        if (identity.snapshot().developerUserId != null) identity.reset()
         // Logout-grade wipe: removes EVERY per-user entitlement
         // slot on this device (v1.4.x bank-grade isolation —
         // matches Web/RN reset() semantics). A shared device
@@ -1274,10 +1278,9 @@ public class Crossdeck private constructor(
      *
      * `rail = "google"` matches the canonical wire token in
      * `backend/src/lib/types.ts` (`PaymentRail = "apple" | "stripe"
-     * | "google"`). The /purchases/sync endpoint currently returns
-     * 501 google_not_supported until the Play Developer API
-     * reconciliation worker lights up; the typed failure flows
-     * through unchanged when that happens.
+     * | "google"`). The backend verifies the token with the Play
+     * Developer API and projects the entitlement immediately;
+     * failures surface as typed CrossdeckError values.
      */
     internal suspend fun syncBillingPurchase(purchase: BillingPurchase): Result<Unit> {
         return try {

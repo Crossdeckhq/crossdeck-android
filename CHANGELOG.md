@@ -4,6 +4,64 @@ All notable changes to `@cross-deck/android` will be documented in
 this file. Format follows [Keep a Changelog](https://keepachangelog.com/);
 this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [2.0.1] — 2026-12-07
+
+### Fixed
+
+- **Published POM points at the public source repo**,
+  `github.com/Crossdeckhq/crossdeck-android`, so Maven Central's
+  "Source" link and IDE "Go to source" resolve.
+- **Google Play docs are current.** KDoc and README no longer say
+  `rail = GOOGLE` is unsupported: the backend verifies Play purchase
+  tokens with the Google Play Developer API and the entitlement is live
+  when `syncPurchases` returns.
+
+## [2.0.0] — 2026-12-07
+
+First public release, and the first build published to Maven Central.
+Born conformant to Event Envelope v1: every batch declares
+`envelopeVersion: 1`.
+
+### Breaking
+
+- **New Maven coordinates: `com.cross-deck:crossdeck`.** The group is
+  the DNS-verifiable Central namespace for cross-deck.com. The Kotlin
+  package is unchanged (`import com.crossdeck.Crossdeck`).
+  `CrossdeckContracts.bundledIn` now reads `com.cross-deck:crossdeck:2.0.0`.
+- **Compose helpers moved to their own artifact,
+  `com.cross-deck:crossdeck-compose`.** Same package and API
+  (`com.crossdeck.compose.CrossdeckScreen`, `Modifier.crossdeckScreen`).
+  Compose apps add one dependency; the core SDK now carries no Compose
+  classes, so non-Compose apps can never hit an R8 "Missing class
+  androidx.compose.*" error. (The previous in-module `compileOnly`
+  setup also never compiled — the helper was built without the Compose
+  compiler.)
+
+### Added
+
+- **`envelopeVersion: 1` on every event batch.** Event Envelope spec v1
+  §1: the batch-level integer the server parses against ("can I parse
+  this?"), distinct from `sdk.version`. Ingest refuses a batch without
+  it (426 `sdk_version_unsupported`). Mirrors the web SDK.
+- **Maven Central publication**: full POM metadata (name, description,
+  url, MIT license, developer, scm), `-sources.jar` and `-javadoc.jar`
+  for both artifacts, GPG signing from Gradle properties / env vars,
+  and a `centralBundle` task that stages, signs and zips both artifacts
+  for the Central Portal.
+
+### Fixed
+
+- Unit tests now run on the JVM with a real `org.json` (android.jar only
+  ships stubs), and the strict explicit-API mode applies to main sources
+  only — the test suite compiles and passes (125 tests).
+- Build-time guard (`verifySdkVersion`) fails the build if `Sdk.VERSION`
+  and the Maven publication version ever drift.
+
+## [1.4.6] — 2026-07-23
+
+- **Reliability telemetry re-pointed to the live project.** The internal `crossdeck.contract_failed` self-check channel used a retired reliability-workspace key that had begun returning `401 invalid_api_key`, silently dropping failures; it now targets the live "Crossdeck Health Check" project. Internal SDK-health only — never touches your dashboard or your app.
+- **`reset()` no longer re-mints the `anonymousId` when no user was ever identified.** It still clears session state (super-properties, breadcrumbs) but only rotates the anonymous id on a real logout (after `identify()`). This stops auth-mirroring that calls `reset()` on every anonymous launch from fragmenting one anonymous user into a new person per launch.
+
 ## [1.4.5] — 2026-06-30
 
 ### Docs

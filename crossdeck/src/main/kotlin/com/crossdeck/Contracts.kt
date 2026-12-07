@@ -218,7 +218,7 @@ public object CrossdeckContracts {
     /** Semver of the SDK release these contracts were bundled with. */
     public val sdkVersion: String get() = loaded.sdkVersion
 
-    /** Fully-qualified bundle identifier — e.g. `com.crossdeck:crossdeck:1.4.1`. */
+    /** Fully-qualified bundle identifier — e.g. `com.cross-deck:crossdeck:2.0.0`. */
     public val bundledIn: String get() = loaded.bundledIn
 
     /**

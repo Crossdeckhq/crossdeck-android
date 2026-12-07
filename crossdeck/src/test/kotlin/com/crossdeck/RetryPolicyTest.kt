@@ -61,7 +61,7 @@ class RetryPolicyTest {
     }
 
     @Test
-    fun `full-jitter: zero jitter draws produce a zero floor`() {
+    fun `full-jitter - zero jitter draws produce a zero floor`() {
         val p = RetryPolicy()
         val d = p.nextDelayMs(attempt = 0, random = { 0.0 })
         assertEquals(0L, d)

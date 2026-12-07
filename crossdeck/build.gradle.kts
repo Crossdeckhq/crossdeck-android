@@ -13,8 +13,19 @@
 plugins {
     id("com.android.library")
     id("org.jetbrains.kotlin.android")
-    `maven-publish`
 }
+
+// Maven Central coordinate: com.cross-deck:crossdeck:<version>.
+// `com.cross-deck` is the reverse-DNS of cross-deck.com — the
+// namespace Central verifies by DNS TXT record. The Kotlin package
+// stays `com.crossdeck` (a hyphen is not legal in a package name).
+//
+// The version literal below is the ONE Gradle-side copy; it must stay
+// in lockstep with Sdk.VERSION (Sdk.kt). `verifySdkVersion` fails the
+// build on drift, and the monorepo's scripts/sync-sdk-versions.mjs +
+// sdks/android/scripts/emit-contracts.mjs parse this exact line.
+group = "com.cross-deck"
+version = "2.0.1"
 
 android {
     namespace = "com.crossdeck"
@@ -33,18 +44,13 @@ android {
 
     kotlinOptions {
         jvmTarget = "17"
-        // Strict-API forces every public class to declare visibility
-        // explicitly — no accidental `public class Foo` slipping in.
-        // Mirrors the Swift SDK's strict-concurrency stance.
-        freeCompilerArgs += listOf(
-            "-Xexplicit-api=strict",
-            "-opt-in=kotlin.RequiresOptIn",
-        )
+        freeCompilerArgs += listOf("-opt-in=kotlin.RequiresOptIn")
     }
 
     buildFeatures {
         // No view binding / data binding / compose — we're a
-        // headless analytics library.
+        // headless analytics library. The optional Compose helpers
+        // live in the separate :crossdeck-compose module.
         buildConfig = false
     }
 
@@ -55,6 +61,23 @@ android {
         // hidden behind interfaces we test with fakes.
         unitTests.isReturnDefaultValues = true
     }
+
+    publishing {
+        singleVariant("release") {
+            withSourcesJar()
+            withJavadocJar()
+        }
+    }
+}
+
+// Strict-API forces every public declaration to state its
+// visibility explicitly — no accidental `public class Foo` slipping
+// in. Mirrors the Swift SDK's strict-concurrency stance.
+// Applied to main sources only (`kotlin { explicitApi() }`
+// skips test source sets — a raw -Xexplicit-api=strict compiler flag
+// would also apply to tests and reject every `class FooTest`).
+kotlin {
+    explicitApi()
 }
 
 dependencies {
@@ -69,16 +92,14 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-process:2.7.0")
     implementation("androidx.lifecycle:lifecycle-common:2.7.0")
 
-    // Compose runtime — compileOnly so non-Compose consumers don't
-    // pay a transitive Compose dependency. The optional Compose
-    // helpers in com.crossdeck.compose only resolve at compile time
-    // for hosts that already depend on Compose.
-    compileOnly("androidx.compose.runtime:runtime:1.6.7")
-    compileOnly("androidx.compose.ui:ui:1.6.7")
-
     // Test surface — pure-JVM unit tests, no Android framework.
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.7.3")
+    // org.json ships inside android.jar only as method stubs (every
+    // call returns null/0 under isReturnDefaultValues), so JVM unit
+    // tests need the real implementation on the test classpath. The
+    // shipped AAR still uses the platform copy — this is test-only.
+    testImplementation("org.json:json:20231013")
 }
 
 // Bank-grade contracts sidecar — regenerate the JAR-resource
@@ -97,33 +118,26 @@ val emitContracts = tasks.register<Exec>("emitContracts") {
 }
 tasks.named("preBuild").configure { dependsOn(emitContracts) }
 
-// Publication block — Maven Central / GitHub Packages later. The
-// shape mirrors the Swift Package.swift product declaration.
-publishing {
-    publications {
-        register<MavenPublication>("release") {
-            groupId = "com.crossdeck"
-            artifactId = "crossdeck"
-            version = "1.4.5"
-
-            afterEvaluate {
-                from(components["release"])
-            }
-
-            pom {
-                name.set("Crossdeck Android SDK")
-                description.set(
-                    "Verified subscriptions, entitlements, error capture, " +
-                    "and product telemetry on Android — bank-grade native client.",
-                )
-                url.set("https://github.com/Crossdeckhq/crossdeck-android")
-                licenses {
-                    license {
-                        name.set("MIT")
-                        url.set("https://opensource.org/licenses/MIT")
-                    }
-                }
-            }
+// Lockstep guard — the AAR's Maven version and the wire
+// `Crossdeck-Sdk-Version` header (Sdk.VERSION) must never disagree.
+val verifySdkVersion = tasks.register("verifySdkVersion") {
+    val sdkFile = file("src/main/kotlin/com/crossdeck/Sdk.kt")
+    val gradleVersion = project.version.toString()
+    inputs.file(sdkFile)
+    doLast {
+        val m = Regex("""public const val VERSION\s*:\s*String\s*=\s*"([^"]+)"""")
+            .find(sdkFile.readText())
+            ?: throw GradleException("Sdk.kt is missing the VERSION literal")
+        if (m.groupValues[1] != gradleVersion) {
+            throw GradleException(
+                "Android SDK version drift: Sdk.VERSION=\"${m.groupValues[1]}\" but " +
+                    "build.gradle.kts version=\"$gradleVersion\". Bump both in lockstep.",
+            )
         }
     }
 }
+tasks.named("preBuild").configure { dependsOn(verifySdkVersion) }
+
+// Maven Central publication (POM, sources/javadoc jars, signing,
+// Central Portal bundle) — shared with :crossdeck-compose.
+apply(from = rootProject.file("gradle/publish.gradle.kts"))
